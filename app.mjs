@@ -291,7 +291,24 @@ function sourceForm() {
     </form>`, `<button id="source-submit" class="primary" form="source-form">${currentSource ? 'Refresh from Google Docs' : 'Connect and scan tabs'}</button>
     ${currentSource ? control('Review imported tabs', 'review-tabs') : ''}
     ${token ? control('Disconnect Google', 'disconnect') : ''}`);
+  if (!settings.docRef) fillDefaultDocumentUrl(dialog.querySelector('input[name="doc"]'));
   loadGoogle().catch(() => {});
+}
+
+async function fillDefaultDocumentUrl(input) {
+  let edited = false;
+  input.addEventListener('input', () => { edited = true; }, {once: true});
+  try {
+    const response = await fetch('/config.json');
+    if (!response.ok) return;
+    const {defaultDocUrl} = await response.json();
+    if (input.isConnected && dialog.open && !edited && !input.value &&
+        typeof defaultDocUrl === 'string' && parseDocRef(defaultDocUrl)) {
+      input.value = defaultDocUrl;
+    }
+  } catch {
+    // The form also works without a local default.
+  }
 }
 
 function loadGoogle() {

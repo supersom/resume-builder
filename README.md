@@ -13,6 +13,8 @@ python3 serve.py
 
 Open [http://localhost:8765](http://localhost:8765). **Try an example** opens sample tabs you can use to learn the editor before connecting your account.
 
+To prefill the Google Docs field, create a `.env` file beside `serve.py` with `RESUME_BUILDER_DEFAULT_DOC_URL=` followed by your Google Docs URL. A URL already saved in the browser takes precedence. The field starts blank when neither source supplies a URL. Git ignores `.env`.
+
 ## Google Cloud setup
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project you control. Enable the [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) in that project.
