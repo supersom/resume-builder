@@ -11,7 +11,7 @@ export const SECTIONS = [
 const aliases = {
   summary: ['personal summary', 'executive summary', 'professional summary', 'career summary', 'summary', 'professional profile'],
   experience: ['professional experience', 'work experience', 'experience', 'employment history', 'career history'],
-  projects: ['selected projects', 'personal projects', 'portfolio projects', 'technical projects', 'projects'],
+  projects: ['selected projects', 'personal projects', 'portfolio projects', 'technical projects', 'independent projects', 'side projects', 'open source projects', 'project portfolio', 'projects and portfolio', 'projects'],
   competencies: ['core competencies', 'competencies', 'areas of expertise', 'core expertise'],
   skills: ['technical skills', 'tech stack', 'tools & technologies', 'tools and technologies', 'technology stack', 'skills'],
   education: ['education', 'academic qualifications'],
@@ -29,6 +29,7 @@ const normal = text => text.toLowerCase().replace(/&/g, 'and').replace(/[^\p{L}\
 const shortTitle = text => text.length < 100 && roleTitle.test(text) && !/[.!?]\s*$/.test(text) && !dates.test(text);
 const clean = text => text.replace(/^\s*(?:[•●▪◦‣]\s*|-\s+)/, '').replace(/\v/g, '\n').trim();
 const splitDash = text => text.split(/\s+(?:[•|—–]|-)\s+/);
+const sectionHeading = text => headings.get(text.toLowerCase().replace(/\s*:\s*$/, '').replace(/\bopen-source\b/g, 'open source'));
 
 export function parseDocRef(value) {
   const input = value.trim();
@@ -105,7 +106,7 @@ function makeTab(raw, meta, depth) {
   const tab = {id, title: title ?? 'Untitled tab', depth, sections: {}, head: {}, warnings: [], rawCount: lines.length};
   const source = {docId: meta.id, tabId: id, tabTitle: tab.title};
   const entry = text => ({text, source});
-  let current = '';
+  let current = sectionHeading(tab.title) === 'projects' && !lines.some(line => sectionHeading(clean(line.text))) ? 'projects' : '';
   let role;
   let defaultHeading = false;
 
@@ -117,7 +118,7 @@ function makeTab(raw, meta, depth) {
 
   for (const line of lines) {
     const value = clean(line.text);
-    const heading = headings.get(value.toLowerCase().replace(/\s*:\s*$/, ''));
+    const heading = sectionHeading(value);
     if (heading) {
       current = heading;
       role = undefined;
@@ -215,17 +216,73 @@ export function experienceOptions(source, currentRole) {
 }
 
 export function collectOptions(source, section, role) {
-  const raw = section === 'experience'
-    ? experienceOptions(source, role).flatMap(job => job.items)
-    : sourceTabs(source).flatMap(tab => tab.sections[section] ?? []);
+  if (section === 'experience') {
+    const options = groupOptions(experienceEntries(experienceOptions(source, role)));
+    const allSources = role ? groupOptions(experienceEntries(experienceOptions(source))) : options;
+    return [...options].map(([key, item]) => ({...item, sources: allSources.get(key).sources, tags: topicTags(item.text)}));
+  }
+  const tabs = sourceTabs(source);
+  const raw = section === 'headline' ? tabs.filter(tab => tab.head.headline).map(tab => ({
+    text: tab.head.headline, source: {docId: source.id, tabId: tab.id, tabTitle: tab.title},
+  })) : tabs.flatMap(tab => tab.sections[section] ?? []);
+  return [...groupOptions(raw).values()];
+}
+
+function experienceEntries(roles) {
+  return roles.flatMap(role => role.items.map(item => ({...item, source: {
+    ...(item.source ?? role.source), employer: role.employer, roleTitle: role.title, roleDates: role.dates,
+  }})));
+}
+
+function groupOptions(raw) {
   const options = new Map();
   for (const item of raw) {
-    const key = JSON.stringify(item.text.replace(/\s+/g, ' ').trim());
+    const key = item.text.replace(/\s+/g, ' ').trim();
     const known = options.get(key);
-    if (known && !known.sources.some(place => place.tabId === item.source.tabId)) known.sources.push(item.source);
-    else if (!known) options.set(key, {...item, sources: [item.source]});
+    if (!known) options.set(key, {...item, sources: [item.source]});
+    else if (!known.sources.some(place => sameOccurrence(place, item.source))) known.sources.push(item.source);
   }
-  return [...options.values()];
+  return options;
+}
+
+function sameOccurrence(a, b) {
+  return a.docId === b.docId && a.tabId === b.tabId && a.employer === b.employer
+    && a.roleTitle === b.roleTitle && a.roleDates === b.roleDates;
+}
+
+const topics = [
+  ['MCP', /\b(?:mcp|fastmcp|model context protocol)\b/i],
+  ['RAG', /\b(?:rag|retrieval.augmented)\b/i],
+  ['Observability', /\b(?:observability|tracing|telemetry|monitoring|opentelemetry)\b/i],
+  ['Evaluation', /\b(?:evals?|evaluation|benchmark(?:s|ing)?|relevance judgments)\b/i],
+  ['Inference', /\b(?:inference|inferencing|model serving|vllm|triton|sglang)\b/i],
+  ['Firmware', /\b(?:firmware|embedded|soc|cortex|bring-up|bootloader)\b/i],
+  ['Agent orchestration', /\b(?:multi.agent|agentic|orchestrat\w+|tool calls?)\b/i],
+  ['AI agents', /\b(?:agents?|assistants?|langgraph|coding agent)\b/i],
+  ['Search', /\b(?:search|ranking|retriev\w+|rerank\w+|embeddings)\b/i],
+  ['ML platforms', /\b(?:machine learning|ml platform|mlops|model training|ml pipelines|pytorch)\b/i],
+  ['Governance', /\b(?:governan\w+|regulat\w+|guardrails?|human review|review gates?)\b/i],
+  ['Cloud infrastructure', /\b(?:aws|azure|gcp|cloud|kubernetes|docker|terraform)\b/i],
+  ['Data pipelines', /\b(?:ingestion|etl|pipelines?|kafka|airflow)\b/i],
+  ['APIs', /\b(?:apis?|fastapi|grpc|rest)\b/i],
+  ['Leadership', /\b(?:hiring|mentor\w+|leadership|direct reports|team of|led a|stakeholders)\b/i],
+  ['Delivery', /\b(?:roadmap|milestones?|rollout|delivery|release planning)\b/i],
+  ['Testing', /\b(?:testing|tests?|validation|verification|simulators?)\b/i],
+  ['Performance', /\b(?:latency|throughput|performance|optimiz\w+|qps|p95|p99)\b/i],
+];
+
+const commonWords = new Set('about across after also based before being built create created delivered designed developed driven drove from helped implemented improved including into maintained managed more over responsible shipped supported team teams than that their them these they this through using used were when where which while with work worked would your'.split(' '));
+
+export function topicTags(text) {
+  const tags = topics.filter(([, pattern]) => pattern.test(text)).map(([label]) => label).slice(0, 2);
+  const terms = text.match(/\p{L}[\p{L}\p{N}+#.-]*/gu) ?? [];
+  const keywords = terms.map(term => term.replace(/[.-]+$/, '')).filter(term => term.length >= 3 && !commonWords.has(term.toLowerCase()));
+  for (const term of keywords) {
+    if (tags.length === 2) break;
+    const word = normal(term);
+    if (word && !tags.some(tag => normal(tag).split(' ').includes(word))) tags.push(term);
+  }
+  return tags;
 }
 
 export function similarity(first, second) {

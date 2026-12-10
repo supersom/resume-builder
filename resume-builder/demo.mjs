@@ -36,6 +36,7 @@ export function demoSource() {
         paragraph('M.S., Computer Science', true),
       ], [
         tab('example-mcp', 'MCP Integration', [
+          paragraph('Alex Morgan • MCP & Agent Systems Architect'),
           paragraph('Personal Summary'),
           paragraph('Hands-on software architect focused on MCP tools, agent orchestration, and validation workflows.'),
           paragraph('Professional Experience'),
@@ -43,6 +44,8 @@ export function demoSource() {
           paragraph('Principal Software Architect'),
           paragraph('• Built a FastMCP server that let agents queue firmware validation jobs and retrieve test results.'),
           paragraph('• Established review gates for generated firmware changes and routed design-level changes to human reviewers.'),
+          paragraph('Core Competencies'),
+          paragraph('Tool integration and workflow automation', true),
           paragraph('Technical Skills'),
           paragraph('AI & Agentic Engineering: FastMCP, OpenTelemetry', true),
         ]),

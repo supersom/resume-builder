@@ -122,6 +122,7 @@ h3 { font-size: 1rem; margin-bottom: .35rem; }
 .item-footer { display: flex; align-items: baseline; justify-content: space-between; gap: .38rem; flex-wrap: wrap; }
 .origin { font-size: .78rem; color: var(--muted); }
 .origin a { color: var(--muted); }
+.outline .section-overflow { color: var(--warning); font-size: .72rem; white-space: nowrap; }
 .notice { padding: .65rem .8rem; border-radius: 6px; background: var(--accent-soft); color: var(--ink); }
 .warning { background: var(--warning-bg); color: var(--warning); }
 .empty-state { border: 1px dashed #b1bdd2; border-radius: 8px; padding: 1.1rem; color: var(--muted); }
@@ -135,8 +136,13 @@ h3 { font-size: 1rem; margin-bottom: .35rem; }
 .preview-toolbar h2 { margin: 0; font-size: 1rem; letter-spacing: 0; }
 .page-status { background: var(--success-bg); color: var(--success); padding: .19rem .53rem; border-radius: 5px; font-size: .8rem; }
 .page-status.warning { background: var(--warning-bg); color: var(--warning); }
+.page-advice { margin-bottom: .8rem; padding: .65rem .8rem; background: var(--paper); border-radius: 6px; }
+.page-advice p { margin: 0 0 .45rem; }
+.page-advice ul { margin: .35rem 0 .45rem; padding-left: 1.2rem; }
+.page-advice p:last-child { margin: 0; }
 .preview-frame { overflow: hidden; }
 .page-wrap { position: relative; margin: 0 auto 12px; box-shadow: 0 3px 12px #22365e22; }
+.page-wrap.over-limit { outline: 2px solid #ad601e; }
 .resume-page {
   width: 8.5in; height: 11in; padding: .58in .65in;
   background: white; color: #172033; text-align: left;
@@ -156,7 +162,7 @@ h3 { font-size: 1rem; margin-bottom: .35rem; }
 .resume-job-details { font-size: 9.25pt; }
 .resume-continued { font-size: 9pt; font-weight: bold; color: #475469; margin: 0 0 .12in; }
 .resume-draft-note { color: var(--muted); font-size: 10pt; }
-#print-root { position: fixed; left: -200vw; top: 0; visibility: hidden; }
+#print-root, .measure-root { position: fixed; left: -200vw; top: 0; visibility: hidden; }
 
 dialog {
   width: min(760px, calc(100% - 1.8rem)); max-height: calc(100% - 2rem);
@@ -181,14 +187,26 @@ dialog::backdrop { background: #14244777; }
 .option { border-top: 1px solid var(--line); padding: .68rem .1rem; }
 .option:first-child { border-top: 0; }
 .option p { margin-bottom: .3rem; }
+.check-option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .6rem; font-weight: 450; }
+.check-option input { margin: .27rem 0 0; }
+.option-source { margin: .3rem 0 0 1.55rem; }
 .tree-row { padding: .52rem .2rem .52rem calc(.25rem + var(--depth) * 1rem); border-top: 1px solid var(--line); }
 .tree-row small { display: block; margin-left: 1.5rem; }
 #source-note { margin-bottom: 0; }
 .announce { position: fixed; bottom: 1rem; right: 1rem; z-index: 5; max-width: min(370px, calc(100vw - 2rem)); background: #17203a; color: white; padding: .7rem .9rem; border-radius: 6px; }
 [hidden] { display: none !important; }
 
+@media (min-width: 671px) {
+  .workspace.is-draft { height: calc(100dvh - 64px); display: flex; flex-direction: column; }
+  .is-draft .draftbar { flex: none; }
+  .is-draft .draft-grid { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+  .is-draft :is(.editor, .preview, .outline) { overflow-y: auto; overscroll-behavior: contain; }
+  .is-draft :is(.editor, .preview) { scrollbar-gutter: stable; }
+  .editor:focus-visible, .preview:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+}
 @media (max-width: 1000px) {
   .draft-grid { grid-template-columns: minmax(0, 1.15fr) minmax(280px, 1fr); }
+  .is-draft .draft-grid { grid-template-rows: auto minmax(0, 1fr); }
   .outline { grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: .3rem; padding: .45rem .6rem; border: 0; border-bottom: 1px solid var(--line); }
   .outline h2 { display: none; }
   .outline button { width: auto; margin: 0; min-height: 37px; }
@@ -196,6 +214,7 @@ dialog::backdrop { background: #14244777; }
 @media (max-width: 670px) {
   .topbar { padding: 0 .68rem; }
   .opening, .draft-grid { grid-template-columns: 1fr; gap: 0; }
+  .is-draft .draft-grid { grid-template-rows: none; }
   .draftbar { padding: .85rem; }
   .opening { gap: 2.35rem; }
   .preview { border-top: 1px solid var(--line); border-left: 0; }

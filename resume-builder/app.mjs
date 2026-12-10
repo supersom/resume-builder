@@ -1,13 +1,13 @@
 import {
   SECTIONS, collectOptions, experienceOptions, importChanges, itemKey, newDraft,
-  parseDocRef, parseGoogleDoc, roleKey, similarity, sourceTabs,
+  parseDocRef, parseGoogleDoc, roleKey, similarity, sourceTabs, topicTags,
 } from './model.mjs';
 import {demoSource} from './demo.mjs';
-import {layout, scalePreview} from './print.mjs';
+import {layout, pageLimitAdvice, scalePreview} from './print.mjs';
 
 const STORE = 'resume-builder/v1';
 const SCOPE = 'https://www.googleapis.com/auth/documents.readonly';
-const DEFAULT_DOC = '';
+const MIXABLE = new Set(['competencies', 'skills']);
 const workspace = document.querySelector('#workspace');
 const dialog = document.querySelector('#dialog');
 const printRoot = document.querySelector('#print-root');
@@ -70,13 +70,36 @@ function origin(place) {
   return safe`<span class="origin"><a target="_blank" rel="noopener noreferrer" href="https://docs.google.com/document/d/${encodeURIComponent(place.docId)}/edit?tab=${encodeURIComponent(place.tabId)}">${place.tabTitle}</a></span>`;
 }
 
+function optionMetadata(item) {
+  if (!item.sources?.length && !item.tags?.length) return origin(item.source);
+  const places = item.sources ?? [];
+  const employerKey = place => roleKey({employer: place.employer ?? '', title: ''});
+  const employers = new Map();
+  for (const place of places) {
+    const key = employerKey(place);
+    if (key && !employers.has(key)) employers.set(key, place.employer);
+  }
+  const roles = new Set(places.map(place => JSON.stringify([employerKey(place), place.roleTitle, place.roleDates])));
+  const showRoles = roles.size > 1;
+  const showDates = showRoles && places.some((place, index) => places.slice(index + 1).some(other =>
+    employerKey(place) === employerKey(other) && place.roleTitle === other.roleTitle && place.roleDates !== other.roleDates));
+  const metadata = [...employers.values(), ...(item.tags ?? [])];
+  const sources = places.map(place => {
+    const role = [employers.size > 1 ? employers.get(employerKey(place)) : '', place.roleTitle || 'Role unspecified', showDates ? place.roleDates : ''].filter(Boolean).join(' · ');
+    return origin(place) + (showRoles ? safe`<span class="origin"> (${role})</span>` : '');
+  });
+  return (metadata.length ? safe`<div class="origin">${metadata.join(' · ')}</div>` : '') + sources.join(' · ');
+}
+
 function home() {
+  workspace.classList.remove('is-draft');
+  delete workspace.dataset.draft;
   const saved = [...state.drafts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const savedRows = saved.map(item => safe`<button type="button" class="saved-row" data-action="open-draft" data-id="${item.id}">${label(item)}<small>${item.sourceId === 'demo' ? 'Example draft' : item.base?.title || 'Composed from tabs'}</small></button>`).join('');
   workspace.innerHTML = `<div class="opening">
     <div class="opening-copy">
       <h1>Build your next resume</h1>
-      <p>Import your Google Docs tabs, choose the experience that fits the role, and see what makes the cut on two pages.</p>
+      <p>Import your Google Docs tabs, choose the experience that fits the role, and keep each draft within its page limit.</p>
       <div class="actions">
         ${state.source ? control('New resume', 'new', 'primary') : control('Connect Google Docs', 'source', 'primary')}
         ${control('Try an example', 'demo')}
@@ -103,9 +126,19 @@ function render() {
   previewObserver?.disconnect();
   const current = draft();
   if (!current) return home();
+  const sameDraft = workspace.dataset.draft === current.id;
+  const previousSection = workspace.querySelector('.outline [aria-current="true"]')?.dataset.id;
+  const editorTop = sameDraft && previousSection === selected ? workspace.querySelector('.editor').scrollTop : 0;
+  const previewTop = sameDraft ? workspace.querySelector('.preview').scrollTop : 0;
+  workspace.classList.add('is-draft');
+  workspace.dataset.draft = current.id;
+  const limit = current.pageLimit ?? 2;
+  const count = layout(current, printRoot);
+  const {overflow, cuts} = pageLimitAdvice(current, printRoot, limit);
   const navigation = [{id: 'header', label: 'Contact header'}, ...SECTIONS].map(group => {
-    const count = current.sections[group.id]?.length;
-    return safe`<button type="button" data-action="section" data-id="${group.id}" aria-current="${group.id === selected}">${group.label}${count ? ' · ' + count : ''}</button>`;
+    const length = current.sections[group.id]?.length;
+    return safe`<button type="button" data-action="section" data-id="${group.id}" aria-current="${group.id === selected}"><span>${group.label}${length ? ' · ' + length : ''}</span>` +
+      (overflow.has(group.id) ? '<small class="section-overflow">Over limit</small>' : '') + '</button>';
   }).join('');
   const description = current.base ? 'Base tab · ' + current.base.title : 'Composed from tabs';
   workspace.innerHTML = `
@@ -118,29 +151,47 @@ function render() {
     </div>
     <div class="draft-grid">
       <nav class="outline" aria-label="Resume sections"><h2>Sections</h2>${navigation}</nav>
-      <section class="editor" aria-label="Resume editor">${editor(current)}</section>
-      <aside class="preview" aria-label="Resume preview">
+      <section class="editor" aria-label="Resume editor" tabindex="0">${editor(current)}</section>
+      <aside class="preview" aria-label="Resume preview" tabindex="0">
         <div class="preview-toolbar"><h2>Print preview</h2><span id="page-status" class="page-status"></span></div>
+        ${count > limit ? pageAdvice(overflow, cuts) : ''}
         <div class="preview-frame" id="preview-frame"></div>
       </aside>
     </div>`;
-  const count = layout(current, printRoot);
   const status = document.querySelector('#page-status');
-  status.textContent = count + (count === 1 ? ' page' : ' pages') + (count > 2 ? ' · over 2 pages' : ' · 2-page target');
-  status.classList.toggle('warning', count > 2);
+  status.textContent = `${count} ${count === 1 ? 'page' : 'pages'} · limit ${limit}${count > limit ? ` · ${count - limit} over` : ''}`;
+  status.classList.toggle('warning', count > limit);
   const frame = document.querySelector('#preview-frame');
-  scalePreview(frame, printRoot);
-  previewObserver = new ResizeObserver(() => scalePreview(frame, printRoot));
+  scalePreview(frame, printRoot, limit);
+  workspace.querySelector('.editor').scrollTop = editorTop;
+  const preview = frame.closest('.preview');
+  preview.scrollTop = previewTop;
+  previewObserver = new ResizeObserver(() => {
+    const top = preview.scrollTop;
+    scalePreview(frame, printRoot, limit);
+    preview.scrollTop = top;
+  });
   previewObserver.observe(frame, {box: 'border-box'});
+}
+
+function pageAdvice(overflow, cuts) {
+  const sectionLabel = id => SECTIONS.find(group => group.id === id).label;
+  const affected = [...overflow].map(sectionLabel).join(', ');
+  const suggestions = cuts.map(({ids, count}) => safe`<li>Remove ${ids.map(sectionLabel).join(' and ')} to reach ${count} ${count === 1 ? 'page' : 'pages'}.</li>`).join('');
+  return `<div class="page-advice">
+    ${affected ? safe`<p><strong>Past the limit</strong> · ${affected}</p>` : ''}
+    ${cuts.length ? '<p><strong>Suggested cuts</strong></p><ul>' + suggestions + '</ul>' : '<p>Shorten the flagged sections or remove items until the draft fits.</p>'}
+    </div>`;
 }
 
 function editor(current) {
   if (selected === 'header') {
-    return safe`<div class="editor-title"><h2>Contact header</h2></div>
+    return `<div class="editor-title"><h2>Contact header</h2></div>
     <form data-form="header" class="form-stack">
-      <label>Name<input name="name" value="${current.head.name}"></label>
-      <label>Professional headline<input name="headline" value="${current.head.headline}"></label>
-      <label>Contact details<textarea name="contact">${current.head.contact}</textarea></label>
+      ${safe`<label>Name<input name="name" value="${current.head.name}"></label>
+      <label>Professional headline<input name="headline" value="${current.head.headline}"></label>`}
+      <div class="actions">${control('Choose headline from tabs', 'headlines', 'small')}</div>
+      ${safe`<label>Contact details<textarea name="contact">${current.head.contact}</textarea></label>`}
       <div class="actions"><button class="primary">Save header</button></div>
     </form>`;
   }
@@ -151,7 +202,7 @@ function editor(current) {
   const contentsHTML = experience ? contents.map(roleCard).join('') : '<div class="standalone-items">' + contents.map((item, i) => itemRow(item, i, '', contents.length)).join('') + '</div>';
   return `<div class="editor-title">
       ${safe`<h2>${section().label}</h2>`}
-      <div class="actions">${action}${control(experience ? 'New role' : 'Write your own', experience ? 'new-role' : 'new-item')}</div>
+      <div class="actions">${action}${control(experience ? 'New role' : selected === 'projects' ? 'Write a project' : 'Write your own', experience ? 'new-role' : 'new-item')}</div>
     </div>
     ${contents.length ? contentsHTML : '<p class="empty-state">Choose an option from the imported tabs or write your own.</p>'}`;
 }
@@ -167,16 +218,19 @@ function roleCard(role, index) {
         ${control('Remove role', 'remove-role', 'small danger', '', index)}
       </div>
     </div>
-    ${role.items.map((item, itemIndex) => itemRow(item, itemIndex, index, role.items.length)).join('')}
+    ${role.items.map((item, itemIndex) => itemRow(item, itemIndex, index, role.items.length, role)).join('')}
     <div class="actions">${control('Add bullet from tabs', 'add', 'small', '', index)}${control('Write bullet', 'new-item', 'small', '', index)}</div>
   </article>`;
 }
 
-function itemRow(item, index, roleIndex, length) {
+function itemRow(item, index, roleIndex, length, role) {
   const reorder = (label, action) => control(label, action, 'text-button small', index, roleIndex);
+  const metadata = role && item.source ? optionMetadata({
+    sources: item.sources ?? [{...item.source, employer: item.source.employer ?? role.employer}], tags: topicTags(item.text),
+  }) : origin(item.source);
   return `<article class="item">
       ${safe`<p class="item-text">${item.text}</p>`}
-      <div class="item-footer">${origin(item.source)}<div class="actions">
+      <div class="item-footer"><div>${metadata}</div><div class="actions">
         ${(index > 0) ? reorder('Move up', 'up') : ''}
         ${(index < length - 1) ? reorder('Move down', 'down') : ''}
         ${selected !== 'summary' ? reorder('Compare', 'compare') : ''}
@@ -206,6 +260,7 @@ function newForm(currentSource = state.source) {
       <label>Company<input name="company" placeholder="Company name" autofocus></label>
       <label>Target role<input name="target" placeholder="Role title"></label>
     </div>
+    ${pageLimitField(2)}
     <label class="mode"><input type="radio" name="mode" value="base" checked> Start from a tab
       <small>Start with the tab’s content and swap or add material from other tabs.</small>
     </label>
@@ -222,7 +277,7 @@ function sourceForm() {
   const loaded = currentSource ? safe`<p class="notice">${currentSource.title} · ${sourceTabs(currentSource).length} tabs in use · imported ${new Date(currentSource.importedAt).toLocaleString()}</p>` : '';
   modal('Google Docs', `${loaded}
     <form id="source-form" data-form="source" class="form-stack">
-      ${safe`<label>Resume document URL<input name="doc" value="${settings.docRef || DEFAULT_DOC}" required aria-describedby="doc-help">
+      ${safe`<label>Resume document URL<input name="doc" value="${settings.docRef}" required aria-describedby="doc-help">
         <small id="doc-help">Paste the Google Docs link or its document ID.</small></label>
         <label>Google OAuth Web client ID<input name="client" value="${settings.clientId}" required placeholder="123….apps.googleusercontent.com">
         <small>Use the client ID for http://localhost:8765 from the setup guide.</small></label>`}
@@ -372,27 +427,42 @@ function openTabReview(imported, saved = false) {
   '<button class="primary" form="import-form">Save selected tabs</button>' + control('Back', 'source'));
 }
 
-function openOptions(roleIndex, index) {
+function openOptions(roleIndex, index, sectionId = selected) {
+  const headline = sectionId === 'headline';
   const role = roleIndex === null ? null : entries()[roleIndex];
-  const existing = role?.items ?? entries();
-  const current = index === null ? (selected === 'summary' ? existing[0] : null) : existing[index];
-  const choices = collectOptions(source(), selected, role);
+  const heading = headline ? 'professional headlines' : section().label.toLowerCase();
+  const single = headline || section().single;
+  const headlineText = headline ? workspace.querySelector('input[name="headline"]').value.trim() : '';
+  const existing = headline ? (headlineText ? [{text: headlineText}] : []) : role?.items ?? entries();
+  const current = (index !== null ? existing[index] : single ? existing[0] : null) ?? null;
+  const choices = collectOptions(source(), sectionId, role);
+  if (!choices.length && sectionId === 'projects') {
+    const message = sourceTabs(source()).length
+      ? 'The selected source tabs contain no standalone projects. Add a Projects section to a source tab and refresh Google Docs, or write a project here.'
+      : 'Connect Google Docs and select a source tab that contains a Projects section, or write a project here.';
+    return modal('Choose projects from tabs', safe`<p class="empty-state">${message}</p>`, control('Write a project', 'new-item', 'primary'));
+  }
   if (current) choices.sort((a, b) => similarity(current.text, b.text) - similarity(current.text, a.text));
-  options = {choices, roleIndex, index: index ?? (current && selected === 'summary' ? 0 : null), active: null, existing, current};
-  const title = current ? 'Compare wording' : role ? 'Add a bullet from tabs' : 'Choose ' + section().label.toLowerCase();
+  const picked = !current && MIXABLE.has(sectionId) ? new Set() : null;
+  options = {choices, roleIndex, index, active: null, existing, current, sectionId, single, picked};
+  const title = current ? (headline ? 'Compare professional headlines' : 'Compare wording') : role ? 'Add a bullet from tabs' : 'Choose ' + heading;
+  const searchLabel = role ? 'Search wording, employer, topic, or source tab' : 'Search wording or source tab';
   modal(title, `
     ${current ? '<div id="compare"></div>' : ''}
-    <label>Search wording or source tab<input id="option-search" type="search" placeholder="Search options" autofocus></label>
-    <div class="options" id="option-list"></div>`);
+    ${safe`<label>${searchLabel}<input id="option-search" type="search" placeholder="Search options" autofocus></label>`}
+    <div class="options" id="option-list"></div>`,
+  picked ? '<button type="button" class="primary" data-action="use-picked" disabled>Add selected</button>' : '');
   renderChoices('');
   if (current) renderCompare();
 }
 
 function renderChoices(query) {
-  const {choices, current, existing} = options;
+  const {choices, current, existing, picked, sectionId} = options;
   const normalized = query.trim().toLowerCase();
-  const candidates = choices.map((item, index) => ({item, index})).filter(({item}) =>
-    !normalized || item.text.toLowerCase().includes(normalized) || item.sources.some(place => place.tabTitle.toLowerCase().includes(normalized)));
+  const candidates = choices.map((item, index) => ({item, index})).filter(({item}) => {
+    const searchable = [item.text, ...(item.tags ?? []), ...item.sources.flatMap(place => [place.tabTitle, place.employer, place.roleTitle])].join(' ').toLowerCase();
+    return !normalized || normalized.split(/\s+/).every(term => searchable.includes(term));
+  });
   const list = dialog.querySelector('#option-list');
   if (!candidates.length) {
     list.innerHTML = '<p class="empty-state">No options found. Try another search or review your selected source tabs.</p>';
@@ -400,28 +470,38 @@ function renderChoices(query) {
   }
   list.innerHTML = candidates.map(({item, index}) => {
     const exact = existing.some(entry => itemKey(entry) === itemKey(item) && entry.text === item.text);
+    if (picked && !exact) {
+      return `<article class="option"><label class="check-option">
+        <input type="checkbox" data-pick="${index}" ${picked.has(index) ? 'checked' : ''}>
+        ${safe`<span class="option-text">${item.text}</span>`}</label>
+        <div class="option-source">${optionMetadata(item)}</div></article>`;
+    }
     const action = current ? control('Compare', 'compare-choice', 'small', index)
-      : !exact ? control('Add to draft', 'use-choice', 'small primary', index)
+      : !exact ? control(sectionId === 'headline' ? 'Use headline' : 'Add to draft', 'use-choice', 'small primary', index)
         : '<span class="origin">In draft</span>';
     return `<article class="option">${safe`<p class="option-text">${item.text}</p>`}
-      <div class="item-footer"><div>${item.sources.map(origin).join(' · ')}</div>${action}</div></article>`;
+      <div class="item-footer"><div>${optionMetadata(item)}</div>${action}</div></article>`;
   }).join('');
 }
 
 function renderCompare() {
-  const {current, active, choices, existing} = options;
+  const {current, active, choices, existing, single, sectionId} = options;
   const alternative = active === null ? null : choices[active];
   const exact = alternative && existing.some(item => item.text === alternative.text);
   const compare = dialog.querySelector('#compare');
   compare.innerHTML = `<div class="compare">
-    <div><h3>In your draft</h3>${safe`<p class="compare-text">${current.text}</p>`}${origin(current.source)}</div>
+    <div><h3>In your draft</h3>${safe`<p class="compare-text">${current.text}</p>`}${sectionId === 'headline' ? '' : optionMetadata(current)}</div>
     <div><h3>From source tabs</h3>${alternative
-      ? safe`<p class="compare-text">${alternative.text}</p>` + alternative.sources.map(origin).join(' · ')
+      ? safe`<p class="compare-text">${alternative.text}</p>` + optionMetadata(alternative)
       : '<p class="muted">Choose a version below to compare.</p>'}</div>
     </div>
     ${alternative ? '<div class="actions">'
-      + (current.text !== alternative.text ? control('Replace in draft', 'replace-choice', 'primary', active) : '<span class="origin">Same wording</span>')
-      + (!section().single && !exact ? control('Add separately', 'use-choice', '', active) : '') + '</div>' : ''}`;
+      + (current.text !== alternative.text ? control(sectionId === 'headline' ? 'Use headline' : 'Replace in draft', 'replace-choice', 'primary', active) : '<span class="origin">Same wording</span>')
+      + (!single && !exact ? control('Add separately', 'use-choice', '', active) : '') + '</div>' : ''}`;
+}
+
+function draftChoice({text, source: place, sources}) {
+  return selected === 'experience' ? {text, source: place, sources} : {text, source: place};
 }
 
 function chooseRoles() {
@@ -455,7 +535,7 @@ function editItem(roleIndex, index) {
   const role = roleIndex === null ? null : entries()[roleIndex];
   const items = role?.items ?? entries();
   const current = index === null ? null : items[index];
-  modal(current ? 'Edit draft wording' : role ? 'Write a bullet' : 'Write your own',
+  modal(current ? 'Edit draft wording' : role ? 'Write a bullet' : selected === 'projects' ? 'Write a project' : 'Write your own',
     safe`<form id="edit-item" data-form="edit-item" data-role="${roleIndex}" data-index="${index}" class="form-stack">
       <label>Wording<textarea name="text" required autofocus>${current?.text}</textarea></label>
     </form>`, '<button class="primary" form="edit-item">Save wording</button>');
@@ -475,7 +555,11 @@ function details() {
   modal('Draft details', safe`<form id="draft-details" data-form="details" class="form-stack">
       <label>Company<input name="company" value="${current.company}" autofocus></label>
       <label>Target role<input name="target" value="${current.target}"></label>
-    </form>`, '<button class="primary" form="draft-details">Save details</button>');
+    ` + pageLimitField(current.pageLimit ?? 2) + '</form>', '<button class="primary" form="draft-details">Save details</button>');
+}
+
+function pageLimitField(limit) {
+  return safe`<label>Page limit<input name="pageLimit" type="number" min="1" step="1" value="${limit}" required></label>`;
 }
 
 function exportHistory() {
@@ -495,6 +579,14 @@ document.addEventListener('change', event => {
   if (event.target.name === 'mode') {
     const select = event.target.form.elements.base;
     select.disabled = event.target.value === 'compose';
+  }
+  if (event.target.dataset.pick !== undefined) {
+    const index = Number(event.target.dataset.pick);
+    if (event.target.checked) options.picked.add(index);
+    else options.picked.delete(index);
+    const add = dialog.querySelector('[data-action="use-picked"]');
+    add.disabled = !options.picked.size;
+    add.textContent = options.picked.size ? `Add selected (${options.picked.size})` : 'Add selected';
   }
 });
 
@@ -523,9 +615,12 @@ document.addEventListener('submit', event => {
     return;
   }
   if (form.dataset.form === 'new') {
+    const limit = Number(data.get('pageLimit'));
+    if (!Number.isSafeInteger(limit) || limit < 1) return announce('Enter a positive whole number for the page limit.');
     const selectedSource = form.dataset.source === 'demo' ? demo : state.source;
     const base = data.get('mode') === 'base' ? sourceTabs(selectedSource).find(tab => tab.id === data.get('base')) : null;
     const next = newDraft(selectedSource, base, data.get('company'), data.get('target'));
+    next.pageLimit = limit;
     next.sourceId = selectedSource.id;
     state.drafts.push(next);
     state.activeId = next.id;
@@ -538,7 +633,9 @@ document.addEventListener('submit', event => {
     return changeDraft('Contact header saved.');
   }
   if (form.dataset.form === 'details') {
-    Object.assign(draft(), fields(data, ['company', 'target']));
+    const limit = Number(data.get('pageLimit'));
+    if (!Number.isSafeInteger(limit) || limit < 1) return announce('Enter a positive whole number for the page limit.');
+    Object.assign(draft(), fields(data, ['company', 'target']), {pageLimit: limit});
   }
   if (form.dataset.form === 'edit-item') {
     const text = data.get('text').trim();
@@ -611,14 +708,13 @@ document.addEventListener('click', event => {
       const active = workspace.querySelector('.outline button[aria-current="true"]');
       active?.focus({preventScroll: true});
       const target = [...workspace.querySelectorAll('[data-preview-section]')].find(node => node.dataset.previewSection === id);
-      if (target) {
+      if (target && window.matchMedia('(min-width: 671px)').matches) {
         const preview = target.closest('.preview');
-        const pages = preview.querySelectorAll('.page-wrap');
-        const position = [...pages].indexOf(target.closest('.page-wrap'));
-        if (position > 0 && target.getBoundingClientRect().top > window.innerHeight) target.scrollIntoView({block: 'nearest'});
+        preview.scrollTop += target.getBoundingClientRect().top - preview.getBoundingClientRect().top - 16;
       }
       break;
     }
+    case 'headlines': openOptions(null, null, 'headline'); break;
     case 'choose': openOptions(null, null); break;
     case 'roles': chooseRoles(); break;
     case 'add': openOptions(role, null); break;
@@ -630,12 +726,25 @@ document.addEventListener('click', event => {
       break;
     case 'use-choice':
     case 'replace-choice': {
-      const {text, source: place} = options.choices[index];
+      if (options.sectionId === 'headline') {
+        const form = workspace.querySelector('[data-form="header"]');
+        form.elements.headline.value = options.choices[index].text;
+        dialog.close();
+        form.requestSubmit();
+        break;
+      }
       const target = itemsFor(options.roleIndex);
-      const item = {text, source: place};
-      if (section().single) target.splice(0, target.length, item);
+      const item = draftChoice(options.choices[index]);
+      if (options.single) target.splice(0, target.length, item);
       else if (action === 'replace-choice') target.splice(options.index, 1, item);
       else target.push(item);
+      dialog.close();
+      changeDraft('Draft updated.');
+      break;
+    }
+    case 'use-picked': {
+      const target = itemsFor(null);
+      target.push(...[...options.picked].map(index => draftChoice(options.choices[index])));
       dialog.close();
       changeDraft('Draft updated.');
       break;
