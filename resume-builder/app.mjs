@@ -1,5 +1,5 @@
 import {
-  SECTIONS, collectOptions, experienceOptions, importChanges, itemKey, newDraft,
+  SECTIONS, collectOptions, employerLabel, experienceOptions, groupBullets, importChanges, itemKey, newDraft,
   parseDocRef, parseGoogleDoc, roleKey, similarity, sourceTabs, topicTags,
 } from './model.mjs';
 import {demoSource} from './demo.mjs';
@@ -66,21 +66,22 @@ function changeDraft(message) {
 
 function origin(place) {
   if (!place) return '<span class="origin">Edited in this draft</span>';
+  if (!place.docId) return '<span class="origin">From this draft</span>';
   if (place.docId === 'demo') return safe`<span class="origin">${place.tabTitle}</span>`;
   return safe`<span class="origin"><a target="_blank" rel="noopener noreferrer" href="https://docs.google.com/document/d/${encodeURIComponent(place.docId)}/edit?tab=${encodeURIComponent(place.tabId)}">${place.tabTitle}</a></span>`;
 }
 
-function optionMetadata(item) {
+function optionMetadata(item, showSourceRole = false) {
   if (!item.sources?.length && !item.tags?.length) return origin(item.source);
   const places = item.sources ?? [];
   const employerKey = place => roleKey({employer: place.employer ?? '', title: ''});
   const employers = new Map();
   for (const place of places) {
     const key = employerKey(place);
-    if (key && !employers.has(key)) employers.set(key, place.employer);
+    if (key && !employers.has(key)) employers.set(key, employerLabel(place.employer));
   }
   const roles = new Set(places.map(place => JSON.stringify([employerKey(place), place.roleTitle, place.roleDates])));
-  const showRoles = roles.size > 1;
+  const showRoles = showSourceRole || roles.size > 1;
   const showDates = showRoles && places.some((place, index) => places.slice(index + 1).some(other =>
     employerKey(place) === employerKey(other) && place.roleTitle === other.roleTitle && place.roleDates !== other.roleDates));
   const metadata = [...employers.values(), ...(item.tags ?? [])];
@@ -95,7 +96,7 @@ function home() {
   workspace.classList.remove('is-draft');
   delete workspace.dataset.draft;
   const saved = [...state.drafts].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const savedRows = saved.map(item => safe`<button type="button" class="saved-row" data-action="open-draft" data-id="${item.id}">${label(item)}<small>${item.sourceId === 'demo' ? 'Example draft' : item.base?.title || 'Composed from tabs'}</small></button>`).join('');
+  const savedRows = saved.map(item => safe`<button type="button" class="saved-row" data-action="open-draft" data-id="${item.id}"><span class="draft-title">${label(item)}<span class="draft-limit">${pageLimitLabel(item)}</span></span><small>${item.sourceId === 'demo' ? 'Example draft' : item.base?.title || 'Composed from tabs'}</small></button>`).join('');
   workspace.innerHTML = `<div class="opening">
     <div class="opening-copy">
       <h1>Build your next resume</h1>
@@ -122,6 +123,10 @@ function label(item) {
   return [item.company, item.target].filter(Boolean).join(' · ') || 'Untitled resume';
 }
 
+function pageLimitLabel(item) {
+  return `${item.pageLimit ?? 2}-page limit`;
+}
+
 function render() {
   previewObserver?.disconnect();
   const current = draft();
@@ -145,7 +150,7 @@ function render() {
     <div class="draftbar">
       <div>
         <button type="button" class="text-button" data-action="home">All drafts</button>
-        ${safe`<h1>${label(current)}</h1><p class="muted">${description}${current.sourceId === 'demo' ? ' · Example' : ''}</p>`}
+        ${safe`<div class="draft-title"><h1>${label(current)}</h1><span class="draft-limit">${pageLimitLabel(current)}</span></div><p class="muted">${description}${current.sourceId === 'demo' ? ' · Example' : ''}</p>`}
       </div>
       <div class="actions">${control('Draft details', 'details')}${current.exports?.length ? control('Export history', 'exports') : ''}${control('Export PDF', 'print', 'primary')}</div>
     </div>
@@ -198,7 +203,7 @@ function editor(current) {
   const contents = entries();
   const experience = selected === 'experience';
   const action = experience ? control('Choose roles from tabs', 'roles', 'primary') :
-    control(section().single && contents.length ? 'Compare summaries' : 'Choose from tabs', 'choose', 'primary');
+    control(selected === 'projects' ? 'Choose projects' : section().single && contents.length ? 'Compare summaries' : 'Choose from tabs', 'choose', 'primary');
   const contentsHTML = experience ? contents.map(roleCard).join('') : '<div class="standalone-items">' + contents.map((item, i) => itemRow(item, i, '', contents.length)).join('') + '</div>';
   return `<div class="editor-title">
       ${safe`<h2>${section().label}</h2>`}
@@ -225,9 +230,10 @@ function roleCard(role, index) {
 
 function itemRow(item, index, roleIndex, length, role) {
   const reorder = (label, action) => control(label, action, 'text-button small', index, roleIndex);
-  const metadata = role && item.source ? optionMetadata({
-    sources: item.sources ?? [{...item.source, employer: item.source.employer ?? role.employer}], tags: topicTags(item.text),
-  }) : origin(item.source);
+  const projectFromWork = item.kind === 'experience';
+  const metadata = (role || projectFromWork) && item.source ? optionMetadata({
+    sources: item.sources ?? [{...item.source, employer: item.source.employer ?? role?.employer}], tags: topicTags(item.text),
+  }, projectFromWork) : origin(item.source);
   return `<article class="item">
       ${safe`<p class="item-text">${item.text}</p>`}
       <div class="item-footer"><div>${metadata}</div><div class="actions">
@@ -435,18 +441,16 @@ function openOptions(roleIndex, index, sectionId = selected) {
   const headlineText = headline ? workspace.querySelector('input[name="headline"]').value.trim() : '';
   const existing = headline ? (headlineText ? [{text: headlineText}] : []) : role?.items ?? entries();
   const current = (index !== null ? existing[index] : single ? existing[0] : null) ?? null;
-  const choices = collectOptions(source(), sectionId, role);
+  const choices = collectOptions(source(), sectionId, role, sectionId === 'projects' ? draft().sections.experience : undefined);
   if (!choices.length && sectionId === 'projects') {
-    const message = sourceTabs(source()).length
-      ? 'The selected source tabs contain no standalone projects. Add a Projects section to a source tab and refresh Google Docs, or write a project here.'
-      : 'Connect Google Docs and select a source tab that contains a Projects section, or write a project here.';
-    return modal('Choose projects from tabs', safe`<p class="empty-state">${message}</p>`, control('Write a project', 'new-item', 'primary'));
+    const message = 'Add a project or an experience bullet to a source tab, write an experience bullet in this draft, or write a project here.';
+    return modal('Choose projects', safe`<p class="empty-state">${message}</p>`, control('Write a project', 'new-item', 'primary'));
   }
   if (current) choices.sort((a, b) => similarity(current.text, b.text) - similarity(current.text, a.text));
   const picked = !current && MIXABLE.has(sectionId) ? new Set() : null;
   options = {choices, roleIndex, index, active: null, existing, current, sectionId, single, picked};
   const title = current ? (headline ? 'Compare professional headlines' : 'Compare wording') : role ? 'Add a bullet from tabs' : 'Choose ' + heading;
-  const searchLabel = role ? 'Search wording, employer, topic, or source tab' : 'Search wording or source tab';
+  const searchLabel = role || sectionId === 'projects' ? 'Search wording, employer, topic, or source tab' : 'Search wording or source tab';
   modal(title, `
     ${current ? '<div id="compare"></div>' : ''}
     ${safe`<label>${searchLabel}<input id="option-search" type="search" placeholder="Search options" autofocus></label>`}
@@ -460,7 +464,7 @@ function renderChoices(query) {
   const {choices, current, existing, picked, sectionId} = options;
   const normalized = query.trim().toLowerCase();
   const candidates = choices.map((item, index) => ({item, index})).filter(({item}) => {
-    const searchable = [item.text, ...(item.tags ?? []), ...item.sources.flatMap(place => [place.tabTitle, place.employer, place.roleTitle])].join(' ').toLowerCase();
+    const searchable = [item.text, ...(item.keywords ?? []), ...item.sources.flatMap(place => [place.tabTitle, place.employer, place.roleTitle])].join(' ').toLowerCase();
     return !normalized || normalized.split(/\s+/).every(term => searchable.includes(term));
   });
   const list = dialog.querySelector('#option-list');
@@ -468,7 +472,7 @@ function renderChoices(query) {
     list.innerHTML = '<p class="empty-state">No options found. Try another search or review your selected source tabs.</p>';
     return;
   }
-  list.innerHTML = candidates.map(({item, index}) => {
+  const renderOption = ({item, index}) => {
     const exact = existing.some(entry => itemKey(entry) === itemKey(item) && entry.text === item.text);
     if (picked && !exact) {
       return `<article class="option"><label class="check-option">
@@ -480,8 +484,21 @@ function renderChoices(query) {
       : !exact ? control(sectionId === 'headline' ? 'Use headline' : 'Add to draft', 'use-choice', 'small primary', index)
         : '<span class="origin">In draft</span>';
     return `<article class="option">${safe`<p class="option-text">${item.text}</p>`}
-      <div class="item-footer"><div>${optionMetadata(item)}</div>${action}</div></article>`;
-  }).join('');
+      <div class="item-footer"><div>${optionMetadata(item, sectionId === 'projects' && item.kind === 'experience')}</div>${action}</div></article>`;
+  };
+  const grouped = (rows, heading) => groupBullets(rows).map(group =>
+    `<section class="option-group">${safe`<${heading}>${group.label}</${heading}>`}${group.rows.map(renderOption).join('')}</section>`).join('');
+  if (sectionId === 'experience') {
+    list.innerHTML = grouped(candidates, 'h3');
+  } else if (sectionId === 'projects') {
+    const projects = candidates.filter(({item}) => item.kind !== 'experience');
+    const bullets = candidates.filter(({item}) => item.kind === 'experience');
+    const standalone = projects.length ? '<section class="option-source-group"><h3>Standalone projects</h3>' + projects.map(renderOption).join('') + '</section>' : '';
+    const work = bullets.length ? '<section class="option-source-group"><h3>Professional experience</h3>' + grouped(bullets, 'h4') + '</section>' : '';
+    list.innerHTML = standalone + work;
+  } else {
+    list.innerHTML = candidates.map(renderOption).join('');
+  }
 }
 
 function renderCompare() {
@@ -490,9 +507,9 @@ function renderCompare() {
   const exact = alternative && existing.some(item => item.text === alternative.text);
   const compare = dialog.querySelector('#compare');
   compare.innerHTML = `<div class="compare">
-    <div><h3>In your draft</h3>${safe`<p class="compare-text">${current.text}</p>`}${sectionId === 'headline' ? '' : optionMetadata(current)}</div>
-    <div><h3>From source tabs</h3>${alternative
-      ? safe`<p class="compare-text">${alternative.text}</p>` + optionMetadata(alternative)
+    <div><h3>In your draft</h3>${safe`<p class="compare-text">${current.text}</p>`}${sectionId === 'headline' ? '' : optionMetadata(current, sectionId === 'projects' && current.kind === 'experience')}</div>
+    <div><h3>${sectionId === 'projects' ? 'Selected source' : 'From source tabs'}</h3>${alternative
+      ? safe`<p class="compare-text">${alternative.text}</p>` + optionMetadata(alternative, sectionId === 'projects' && alternative.kind === 'experience')
       : '<p class="muted">Choose a version below to compare.</p>'}</div>
     </div>
     ${alternative ? '<div class="actions">'
@@ -500,8 +517,9 @@ function renderCompare() {
       + (!single && !exact ? control('Add separately', 'use-choice', '', active) : '') + '</div>' : ''}`;
 }
 
-function draftChoice({text, source: place, sources}) {
-  return selected === 'experience' ? {text, source: place, sources} : {text, source: place};
+function draftChoice({text, source: place, sources, kind}) {
+  if (kind === 'experience') return {text, source: place, sources, ...(selected === 'projects' ? {kind} : {})};
+  return {text, source: place};
 }
 
 function chooseRoles() {
@@ -520,7 +538,7 @@ function chooseRoles() {
     const first = roles[0];
     const variants = new Set(roles.map(role => [role.title, role.dates].join('|')));
     return `<details class="option" ${grouped.size < 8 ? 'open' : ''}>
-      <summary>${escape(first.employer || first.title || 'Unlabeled role')} ${variants.size > 1 ? '<span class="origin">· check title and dates</span>' : ''}</summary>
+      <summary>${escape(employerLabel(first.employer) || first.title || 'Unlabeled role')} ${variants.size > 1 ? '<span class="origin">· check title and dates</span>' : ''}</summary>
       ${roles.map(role => `<div class="item">
         ${safe`<p>${[role.title, role.dates].filter(Boolean).join(' · ')} · ${role.items.length} bullets</p>`}
         <div class="item-footer">${origin(role.source)}<div class="actions">

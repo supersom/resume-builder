@@ -100,6 +100,10 @@ export function roleKey(role) {
   return companyNames.find(([pattern]) => pattern.test(base))?.[1] || normal(base || role.title);
 }
 
+export function employerLabel(employer = '') {
+  return employer.trim().split(/[\s,(•|]+/, 1)[0];
+}
+
 function makeTab(raw, meta, depth) {
   const {tabId: id, title} = raw.tabProperties ?? {};
   const lines = rows(raw.documentTab?.body?.content).filter(line => clean(line.text));
@@ -215,23 +219,36 @@ export function experienceOptions(source, currentRole) {
   }));
 }
 
-export function collectOptions(source, section, role) {
+export function collectOptions(source, section, role, draftRoles = []) {
   if (section === 'experience') {
     const options = groupOptions(experienceEntries(experienceOptions(source, role)));
     const allSources = role ? groupOptions(experienceEntries(experienceOptions(source))) : options;
-    return [...options].map(([key, item]) => ({...item, sources: allSources.get(key).sources, tags: topicTags(item.text)}));
+    return [...options].map(([key, item]) => annotateBullet({...item, sources: allSources.get(key).sources}));
   }
   const tabs = sourceTabs(source);
   const raw = section === 'headline' ? tabs.filter(tab => tab.head.headline).map(tab => ({
     text: tab.head.headline, source: {docId: source.id, tabId: tab.id, tabTitle: tab.title},
   })) : tabs.flatMap(tab => tab.sections[section] ?? []);
-  return [...groupOptions(raw).values()];
+  const options = [...groupOptions(raw).values()];
+  if (section === 'projects') {
+    const experience = groupOptions([
+      ...experienceEntries(experienceOptions(source)), ...experienceEntries(draftRoles, true),
+    ]);
+    options.push(...[...experience.values()].map(annotateBullet));
+  }
+  return options;
 }
 
-function experienceEntries(roles) {
-  return roles.flatMap(role => role.items.map(item => ({...item, source: {
-    ...(item.source ?? role.source), employer: role.employer, roleTitle: role.title, roleDates: role.dates,
-  }})));
+function experienceEntries(roles, fromDraft = false) {
+  return roles.flatMap(role => role.items.flatMap(item => {
+    const sources = fromDraft ? item.sources ?? [item.source] : [item.source ?? role.source];
+    return sources.map(place => ({text: item.text, kind: 'experience', source: {
+      ...place,
+      employer: place?.employer ?? role.employer,
+      roleTitle: place?.roleTitle ?? role.title,
+      roleDates: place?.roleDates ?? role.dates,
+    }}));
+  }));
 }
 
 function groupOptions(raw) {
@@ -271,18 +288,71 @@ const topics = [
   ['Performance', /\b(?:latency|throughput|performance|optimiz\w+|qps|p95|p99)\b/i],
 ];
 
-const commonWords = new Set('about across after also based before being built create created delivered designed developed driven drove from helped implemented improved including into maintained managed more over responsible shipped supported team teams than that their them these they this through using used were when where which while with work worked would your'.split(' '));
+const commonWords = new Set('about across after also and are based before being built create created delivered designed developed driven drove for from has have helped implemented improved including into its led maintained managed more one our over responsible shipped supported team teams than that the their them these they this through using used was were when where which while with work worked would your'.split(' '));
+const keywordKey = label => label.toLowerCase().replace(/^([a-z]{3,}[^sui])s$/, '$1');
 
 export function topicTags(text) {
-  const tags = topics.filter(([, pattern]) => pattern.test(text)).map(([label]) => label).slice(0, 2);
+  return bulletKeywords(text, 2);
+}
+
+function bulletKeywords(text, count = 8) {
+  const recognized = topics.filter(([, pattern]) => pattern.test(text));
+  const labels = new Map(recognized.slice(0, count).map(([label]) => [keywordKey(label), label]));
   const terms = text.match(/\p{L}[\p{L}\p{N}+#.-]*/gu) ?? [];
-  const keywords = terms.map(term => term.replace(/[.-]+$/, '')).filter(term => term.length >= 3 && !commonWords.has(term.toLowerCase()));
-  for (const term of keywords) {
-    if (tags.length === 2) break;
-    const word = normal(term);
-    if (word && !tags.some(tag => normal(tag).split(' ').includes(word))) tags.push(term);
+  for (const term of terms) {
+    if (labels.size === count) break;
+    const label = term.replace(/[.-]+$/, '');
+    const key = keywordKey(label);
+    if (key.length < 3 || commonWords.has(key) || labels.has(key)) continue;
+    if (recognized.some(([, pattern]) => pattern.test(label))) continue;
+    labels.set(key, label);
   }
-  return tags;
+  return [...labels.values()];
+}
+
+function annotateBullet(item) {
+  const keywords = bulletKeywords(item.text);
+  return {...item, keywords, tags: keywords.slice(0, 2)};
+}
+
+function sharedKeywordGroups(rows, size) {
+  const groups = new Map();
+  for (const row of rows) {
+    const words = row.item.keywords;
+    const add = labels => {
+      const key = JSON.stringify(labels.map(keywordKey).sort());
+      if (!groups.has(key)) groups.set(key, {label: labels.join(' · '), rows: []});
+      groups.get(key).rows.push(row);
+    };
+    for (let i = 0; i < words.length; i++) {
+      for (let j = i + 1; j < words.length; j++) {
+        if (size === 2) add([words[i], words[j]]);
+        else for (let k = j + 1; k < words.length; k++) add([words[i], words[j], words[k]]);
+      }
+    }
+  }
+  return [...groups.values()].filter(group => group.rows.length > 1).sort((a, b) => b.rows.length - a.rows.length);
+}
+
+export function groupBullets(choices) {
+  const remaining = new Set(choices);
+  const groups = [];
+  for (const size of [3, 2]) {
+    for (const group of sharedKeywordGroups(remaining, size)) {
+      const rows = group.rows.filter(row => remaining.has(row));
+      if (rows.length < 2) continue;
+      groups.push({label: group.label, rows});
+      for (const row of rows) remaining.delete(row);
+    }
+  }
+  const employers = new Map();
+  for (const row of remaining) {
+    const employer = row.item.source?.employer ?? '';
+    const key = roleKey({employer, title: ''});
+    if (!employers.has(key)) employers.set(key, {label: employerLabel(employer) || 'Employer unspecified', rows: []});
+    employers.get(key).rows.push(row);
+  }
+  return [...groups, ...employers.values()];
 }
 
 export function similarity(first, second) {
