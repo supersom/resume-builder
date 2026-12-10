@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Resume Builder</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">≡</span> Resume Builder</div>
+    <div class="top-actions">
+      <button type="button" class="quiet" data-action="source">Google Docs</button>
+      <button type="button" class="primary" data-action="new">New resume</button>
+    </div>
+  </header>
+  <main id="workspace" class="workspace"></main>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="announce" role="status" class="announce" hidden></div>
+  <div id="print-root" aria-hidden="true"></div>
+  <noscript>This app needs JavaScript to import Google Docs and edit resumes.</noscript>
+</body>
+</html>
